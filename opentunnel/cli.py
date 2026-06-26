@@ -174,12 +174,26 @@ def cmd_download(args) -> int:
 
 
 def cmd_start(args) -> int:
-    """Start the tunnel. Auto-downloads cloudflared if not installed."""
-    # Ensure cloudflared is available before starting
+    """Start one or more tunnels. Auto-downloads cloudflared if not installed."""
     if not _ensure_cloudflared():
         return 1
 
-    port = args.port
+    ports: list[int] = args.ports
+
+    # Validate all ports first
+    for p in ports:
+        if not (1 <= p <= 65535):
+            print_err(f"Invalid port: {p} (must be 1-65535)")
+            return 1
+
+    if len(ports) == 1:
+        return _run_single(ports[0], args)
+    else:
+        return _run_multi(ports, args)
+
+
+def _run_single(port: int, args) -> int:
+    """Run a single tunnel session (original behaviour)."""
     print_info(f"Starting tunnel -> http://localhost:{port}")
     print(c("  Press Ctrl+C to stop\n", C.DIM))
 
@@ -216,7 +230,6 @@ def cmd_start(args) -> int:
     )
     session.start()
 
-    # Signal handler for graceful shutdown
     def _sig_handler(sig, frame):
         print()
         print_info("Stopping...")
@@ -226,14 +239,11 @@ def cmd_start(args) -> int:
     if sys.platform != "win32":
         signal.signal(signal.SIGTERM, _sig_handler)
 
-    # Spinner while waiting for the URL
     spinner = ["-", "\\", "|", "/"]
     i = 0
     while not url_ready.is_set():
-        print(
-            f"\r  {c(spinner[i % len(spinner)], C.ORANGE)} Setting up tunnel...",
-            end="", flush=True,
-        )
+        print(f"\r  {c(spinner[i % len(spinner)], C.ORANGE)} Setting up tunnel...",
+              end="", flush=True)
         i += 1
         url_ready.wait(timeout=0.12)
 
@@ -241,7 +251,6 @@ def cmd_start(args) -> int:
         print_err("Failed to start tunnel.")
         return 1
 
-    # Keep running until stopped
     try:
         while not stop_event.is_set():
             stop_event.wait(timeout=1)
@@ -249,6 +258,91 @@ def cmd_start(args) -> int:
         session.stop()
 
     print_info("Tunnel stopped.")
+    return 0
+
+
+def _run_multi(ports: list[int], args) -> int:
+    """Run multiple tunnel sessions in parallel."""
+    import threading
+    print_info(f"Starting {len(ports)} tunnels: {', '.join(str(p) for p in ports)}")
+    print(c("  Press Ctrl+C to stop all\n", C.DIM))
+
+    # Shared state per port
+    lock       = threading.Lock()
+    stop_all   = threading.Event()
+    sessions:  dict[int, TunnelSession] = {}
+    url_counts = {"ready": 0, "total": len(ports)}
+    all_ready  = threading.Event()
+
+    def on_url(port: int, u: str):
+        with lock:
+            print()
+            print_ok(f":{port}  {c(u, C.CYAN, C.BOLD)}")
+            url_counts["ready"] += 1
+            if url_counts["ready"] >= url_counts["total"]:
+                all_ready.set()
+            if args.open:
+                import webbrowser
+                webbrowser.open(u)
+
+    def on_error(port: int, msg: str):
+        with lock:
+            print()
+            print_err(f":{port}  {msg}")
+            url_counts["ready"] += 1
+            if url_counts["ready"] >= url_counts["total"]:
+                all_ready.set()
+
+    def on_stop(port: int):
+        with lock:
+            sessions.pop(port, None)
+            if not sessions:
+                stop_all.set()
+
+    for p in ports:
+        s = TunnelSession(
+            port=p,
+            on_url   = lambda u, port=p: on_url(port, u),
+            on_log   = lambda m, port=p: print_log(f":{port} {m}") if args.verbose else None,
+            on_error = lambda e, port=p: on_error(port, e),
+            on_stop  = lambda port=p:   on_stop(port),
+        )
+        sessions[p] = s
+        s.start()
+
+    def _sig_handler(sig, frame):
+        print()
+        print_info("Stopping all tunnels...")
+        for s in list(sessions.values()):
+            s.stop()
+
+    signal.signal(signal.SIGINT, _sig_handler)
+    if sys.platform != "win32":
+        signal.signal(signal.SIGTERM, _sig_handler)
+
+    # Spinner until all URLs are ready
+    spinner = ["-", "\\", "|", "/"]
+    i = 0
+    while not all_ready.is_set():
+        ready = url_counts["ready"]
+        total = url_counts["total"]
+        print(f"\r  {c(spinner[i % len(spinner)], C.ORANGE)}"
+              f" Waiting for tunnels ({ready}/{total} ready)...",
+              end="", flush=True)
+        i += 1
+        all_ready.wait(timeout=0.12)
+
+    print()
+    print_ok(f"All {len(ports)} tunnels active. Ctrl+C to stop.")
+
+    try:
+        while not stop_all.is_set():
+            stop_all.wait(timeout=1)
+    except KeyboardInterrupt:
+        for s in list(sessions.values()):
+            s.stop()
+
+    print_info("All tunnels stopped.")
     return 0
 
 
@@ -281,11 +375,12 @@ def run_cli():
                       help="Re-download even if already installed")
     p_dl.set_defaults(func=cmd_download)
 
-    # start
-    p_start = sub.add_parser("start", help="Start a tunnel on the given port")
-    p_start.add_argument("port", type=int, help="Local port to expose (e.g. 8080)")
+    # start (one or more ports)
+    p_start = sub.add_parser("start", help="Start tunnel(s) on the given port(s)")
+    p_start.add_argument("ports", type=int, nargs="+",
+                         help="One or more local ports to expose (e.g. 8080 3000 5000)")
     p_start.add_argument("--open", "-o", action="store_true",
-                         help="Open the public URL in the browser once ready")
+                         help="Open public URL(s) in the browser once ready")
     p_start.add_argument("--verbose", "-v", action="store_true",
                          help="Show all cloudflared output")
     p_start.set_defaults(func=cmd_start)
