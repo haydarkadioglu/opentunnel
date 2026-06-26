@@ -1,0 +1,25 @@
+[build-system]
+requires      = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.backends.legacy:build"
+
+[project]
+name        = "opentunnel"
+version     = "1.0.0"
+description = "Cloudflare Quick Tunnel yöneticisi – GUI ve CLI"
+readme      = "README.md"
+requires-python = ">=3.9"
+license     = {text = "MIT"}
+keywords    = ["cloudflare", "tunnel", "ngrok", "port-forwarding"]
+
+# Bağımlılık yok – yalnızca standart kütüphane kullanılıyor
+dependencies = []
+
+[project.scripts]
+opentunnel = "main:main"
+
+[project.optional-dependencies]
+dev = ["pyinstaller"]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["opentunnel*"]
