@@ -1,6 +1,7 @@
 """
 gui.py
 OpenTunnel — Tkinter GUI (dark theme with glassmorphism-inspired style)
+Single toggle button that switches between "Start Tunnel" and "Stop".
 """
 
 import sys
@@ -44,8 +45,7 @@ class RoundedButton(tk.Canvas):
     def __init__(self, parent, text, command=None,
                  bg=COLORS["accent"], fg="#000000",
                  hover_bg=COLORS["accent2"],
-                 radius=12, padx=20, pady=10,
-                 font_size=11, **kwargs):
+                 radius=12, font_size=11, **kwargs):
         super().__init__(
             parent,
             highlightthickness=0,
@@ -77,13 +77,12 @@ class RoundedButton(tk.Canvas):
         w = max(self.winfo_width(),  100)
         h = max(self.winfo_height(), 36)
         r = self._radius
-        # Draw rounded rectangle manually
-        self.create_arc(0, 0, 2*r, 2*r,         start=90,  extent=90,  fill=fill, outline=fill)
-        self.create_arc(w-2*r, 0, w, 2*r,        start=0,   extent=90,  fill=fill, outline=fill)
-        self.create_arc(0, h-2*r, 2*r, h,        start=180, extent=90,  fill=fill, outline=fill)
-        self.create_arc(w-2*r, h-2*r, w, h,      start=270, extent=90,  fill=fill, outline=fill)
-        self.create_rectangle(r, 0, w-r, h,      fill=fill, outline=fill)
-        self.create_rectangle(0, r, w,   h-r,    fill=fill, outline=fill)
+        self.create_arc(0,     0,     2*r,   2*r,   start=90,  extent=90,  fill=fill, outline=fill)
+        self.create_arc(w-2*r, 0,     w,     2*r,   start=0,   extent=90,  fill=fill, outline=fill)
+        self.create_arc(0,     h-2*r, 2*r,   h,     start=180, extent=90,  fill=fill, outline=fill)
+        self.create_arc(w-2*r, h-2*r, w,     h,     start=270, extent=90,  fill=fill, outline=fill)
+        self.create_rectangle(r, 0,   w-r,   h,     fill=fill, outline=fill)
+        self.create_rectangle(0, r,   w,     h-r,   fill=fill, outline=fill)
         color = COLORS["text_muted"] if self._disabled else self._fg
         self.create_text(w//2, h//2, text=self._text,
                          fill=color, font=self._font, anchor="center")
@@ -143,7 +142,6 @@ class StatusDot(tk.Canvas):
             self._pulse()
 
     def _pulse(self):
-        """Simple pulse animation by toggling the dot color periodically."""
         self._anim_id = self.after(700, self._pulse_step)
 
     def _pulse_step(self):
@@ -163,16 +161,17 @@ class App(tk.Tk):
         self.title("OpenTunnel — Cloudflare Quick Tunnel")
         self.configure(bg=COLORS["bg"])
         self.resizable(True, True)
-        self.minsize(600, 560)
+        self.minsize(600, 540)
 
         self._session: Optional[TunnelSession] = None
         self._public_url: Optional[str] = None
+        self._tunnel_running = False     # tracks toggle button state
 
         self._build_ui()
         self._check_cloudflared_status()
 
         self.protocol("WM_DELETE_WINDOW", self._on_close)
-        self._center_window(660, 640)
+        self._center_window(660, 620)
 
     # ── Window helpers ────────────────────────────────────────────────────────
 
@@ -201,14 +200,14 @@ class App(tk.Tk):
                  bg=COLORS["surface"], fg=COLORS["text_muted"]).pack(
                      side="left", padx=(8, 0), pady=(6, 0))
 
-        # Accent divider
+        # Accent divider line
         tk.Frame(self, bg=COLORS["accent"], height=2).pack(fill="x")
 
         # Main content area
         content = tk.Frame(self, bg=COLORS["bg"])
         content.pack(fill="both", expand=True, padx=24, pady=20)
 
-        # cloudflared status card
+        # ── cloudflared status card ───────────────────────────────────────────
         self._cf_card = self._make_card(content)
         self._cf_card.pack(fill="x", pady=(0, 14))
 
@@ -225,11 +224,11 @@ class App(tk.Tk):
         )
         self._cf_label.pack(side="left", fill="x", expand=True)
 
-        # Hidden placeholder — kept so _set_cf_status pack_forget() never errors
+        # Hidden placeholder — keeps _set_cf_status pack_forget() from erroring
         self._dl_btn = tk.Frame(cf_row, bg=COLORS["surface"], width=0, height=0)
         self._dl_btn.pack_forget()
 
-        # Download progress bar (hidden until needed)
+        # Download progress bar (hidden until a download starts)
         self._progress = ttk.Progressbar(
             self._cf_card, mode="determinate",
             style="Accent.Horizontal.TProgressbar",
@@ -245,7 +244,7 @@ class App(tk.Tk):
             darkcolor=COLORS["accent"],
         )
 
-        # Port input card
+        # ── Port input card ───────────────────────────────────────────────────
         port_card = self._make_card(content)
         port_card.pack(fill="x", pady=(0, 14))
 
@@ -276,7 +275,7 @@ class App(tk.Tk):
         )
         self._port_entry.pack(side="left", ipady=6, ipadx=4)
 
-        # Quick-pick port buttons
+        # Quick-pick port labels
         for p in [80, 3000, 5000, 8080, 8000]:
             btn = tk.Label(
                 port_row, text=str(p),
@@ -289,30 +288,20 @@ class App(tk.Tk):
             btn.bind("<Enter>",    lambda e, w=btn: w.configure(fg=COLORS["accent"]))
             btn.bind("<Leave>",    lambda e, w=btn: w.configure(fg=COLORS["text_muted"]))
 
-        # Action buttons row
+        # ── Single toggle button (Start Tunnel ↔ Stop) ────────────────────────
         action_row = tk.Frame(content, bg=COLORS["bg"])
         action_row.pack(fill="x", pady=(0, 14))
 
-        self._start_btn = RoundedButton(
+        self._toggle_btn = RoundedButton(
             action_row, text="Start Tunnel",
-            command=self._do_start,
+            command=self._on_toggle,
             bg=COLORS["green"], fg="#fff",
             hover_bg="#27AE60",
             width=170, height=40, font_size=11,
         )
-        self._start_btn.pack(side="left")
+        self._toggle_btn.pack(side="left")
 
-        self._stop_btn = RoundedButton(
-            action_row, text="Stop",
-            command=self._do_stop,
-            bg=COLORS["red"], fg="#fff",
-            hover_bg="#C0392B",
-            width=110, height=40, font_size=11,
-        )
-        self._stop_btn.pack(side="left", padx=(12, 0))
-        self._stop_btn.set_disabled(True)
-
-        # Public URL card
+        # ── Public URL card ───────────────────────────────────────────────────
         url_card = self._make_card(content)
         url_card.pack(fill="x", pady=(0, 14))
 
@@ -347,7 +336,7 @@ class App(tk.Tk):
         self._open_btn.pack(side="right", padx=(0, 4))
         self._open_btn.set_disabled(True)
 
-        # Log area
+        # ── Log area ──────────────────────────────────────────────────────────
         tk.Label(content, text="LOG",
                  font=("Segoe UI", 8, "bold"),
                  bg=COLORS["bg"], fg=COLORS["text_muted"]).pack(anchor="w")
@@ -384,7 +373,7 @@ class App(tk.Tk):
             highlightthickness=1,
         )
 
-    # ── cloudflared status check ──────────────────────────────────────────────
+    # ── cloudflared status ────────────────────────────────────────────────────
 
     def _check_cloudflared_status(self):
         if is_cloudflared_installed():
@@ -393,20 +382,21 @@ class App(tk.Tk):
         else:
             self._set_cf_status(
                 False,
-                "cloudflared not found — will auto-download when you start the tunnel"
+                "cloudflared not found — will auto-download when you start the tunnel",
             )
 
     def _set_cf_status(self, ok: bool, msg: str):
         color = COLORS["green"] if ok else COLORS["accent"]
         self._status_dot.set_color(color, pulsing=not ok)
         self._cf_label.configure(fg=color, text=msg)
-        self._dl_btn.pack_forget()      # no manual download button
-        self._start_btn.set_disabled(False)
+        self._dl_btn.pack_forget()
+        self._toggle_btn.set_disabled(False)
 
     # ── Auto-download then start ──────────────────────────────────────────────
 
     def _auto_download_then_start(self, port: int):
         """Download cloudflared in the background, then launch the tunnel."""
+        self._toggle_btn.set_disabled(True)
         self._progress["value"] = 0
         self._progress.pack(fill="x", padx=16, pady=(0, 8))
         self._url_label.configure(text="Downloading cloudflared...", fg=COLORS["accent"])
@@ -433,6 +423,7 @@ class App(tk.Tk):
         self._progress.pack_forget()
         ver = get_version()
         self._set_cf_status(True, f"cloudflared installed  |  {ver or ''}")
+        self._toggle_btn.set_disabled(False)
         self._log("cloudflared ready — starting tunnel...", "info")
         self._url_label.configure(text="Starting tunnel...", fg=COLORS["text_muted"])
         self._launch_session(port)
@@ -442,6 +433,15 @@ class App(tk.Tk):
         self._log(f"Download failed: {msg}", "error")
         messagebox.showerror("Download Error", msg)
         self._reset_ui()
+
+    # ── Toggle handler ────────────────────────────────────────────────────────
+
+    def _on_toggle(self):
+        """Dispatch to start or stop depending on current tunnel state."""
+        if self._tunnel_running:
+            self._do_stop()
+        else:
+            self._do_start()
 
     # ── Tunnel start ──────────────────────────────────────────────────────────
 
@@ -456,11 +456,10 @@ class App(tk.Tk):
                                  "Please enter a valid port between 1 and 65535.")
             return
 
-        self._start_btn.set_disabled(True)
-        self._stop_btn.set_disabled(False)
         self._port_entry.configure(state="disabled")
+        self._set_toggle_state(running=True)
 
-        # If cloudflared is missing, download it first, then start
+        # If cloudflared is missing, download it first then start
         if not is_cloudflared_installed():
             self._log("cloudflared not found — auto-downloading...", "info")
             self._auto_download_then_start(port)
@@ -480,6 +479,25 @@ class App(tk.Tk):
             on_stop  = lambda:   self.after(0, self._on_tunnel_stopped),
         )
         self._session.start()
+
+    # ── Toggle state switch ───────────────────────────────────────────────────
+
+    def _set_toggle_state(self, running: bool):
+        """Switch the button label and color between Start and Stop."""
+        self._tunnel_running = running
+        if running:
+            self._toggle_btn._text     = "Stop"
+            self._toggle_btn._bg       = COLORS["red"]
+            self._toggle_btn._hover_bg = "#C0392B"
+            self._toggle_btn._fg       = "#fff"
+        else:
+            self._toggle_btn._text     = "Start Tunnel"
+            self._toggle_btn._bg       = COLORS["green"]
+            self._toggle_btn._hover_bg = "#27AE60"
+            self._toggle_btn._fg       = "#fff"
+        self._toggle_btn.set_disabled(False)  # triggers a redraw
+
+    # ── Tunnel events ─────────────────────────────────────────────────────────
 
     def _on_url(self, url: str):
         self._public_url = url
@@ -508,8 +526,7 @@ class App(tk.Tk):
     # ── UI reset ──────────────────────────────────────────────────────────────
 
     def _reset_ui(self):
-        self._start_btn.set_disabled(False)
-        self._stop_btn.set_disabled(True)
+        self._set_toggle_state(running=False)
         self._port_entry.configure(state="normal")
         self._url_label.configure(text="Waiting for public URL...",
                                   fg=COLORS["text_muted"])
@@ -540,7 +557,7 @@ class App(tk.Tk):
         self._log_text.see("end")
         self._log_text.configure(state="disabled")
 
-    # ── Window close handler ──────────────────────────────────────────────────
+    # ── Window close ──────────────────────────────────────────────────────────
 
     def _on_close(self):
         if self._session and self._session.is_running:
