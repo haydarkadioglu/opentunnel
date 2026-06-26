@@ -12,7 +12,10 @@ license     = {text = "MIT"}
 keywords    = ["cloudflare", "tunnel", "ngrok", "port-forwarding"]
 
 # Dependencies
-dependencies = ["pywebview>=5.0"]
+dependencies = [
+    "pywebview[pyside6]>=5.0; sys_platform == 'linux'",
+    "pywebview>=5.0; sys_platform != 'linux'"
+]
 
 [project.scripts]
 opentunnel = "main:main"
