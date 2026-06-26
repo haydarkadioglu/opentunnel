@@ -1,7 +1,6 @@
 # 🌐 OpenTunnel
 
 > A lightweight Python app that automatically downloads and manages Cloudflare Quick Tunnels.
-> **Zero external dependencies** — uses only the Python standard library.
 
 ---
 
@@ -10,12 +9,12 @@
 | Feature | Status |
 |---------|--------|
 | Auto-download `cloudflared` | ✅ |
-| GUI (Tkinter, dark theme) | ✅ |
+| GUI (pywebview, premium HTML/CSS/JS dark theme) | ✅ |
 | CLI (colored output, spinner, progress bar) | ✅ |
 | Windows / macOS / Linux | ✅ |
 | x64 + ARM64 support | ✅ |
-| Zero external dependencies | ✅ |
-| One-click URL copy | ✅ |
+| Multi-tunnel support (expose multiple ports) | ✅ |
+| One-click URL copy / Browser open | ✅ |
 | Auto-download on tunnel start | ✅ |
 
 ---
@@ -24,6 +23,16 @@
 
 ### GUI
 
+To use the GUI, first install the dependencies:
+
+```bash
+pip install pywebview
+# or install in editable mode
+pip install -e .
+```
+
+Then run:
+
 ```bash
 python main.py
 # or explicitly
@@ -31,6 +40,8 @@ python main.py gui
 ```
 
 ### CLI
+
+The CLI does not require `pywebview` and uses only the Python standard library.
 
 ```bash
 # Check installation status
@@ -80,7 +91,7 @@ opentunnel/
     ├── __init__.py
     ├── cloudflared_manager.py     ← Download & installation logic
     ├── tunnel.py                  ← TunnelSession (subprocess wrapper)
-    ├── gui.py                     ← Tkinter GUI (dark theme)
+    ├── gui.py                     ← pywebview GUI (HTML/CSS/JS frontend)
     └── cli.py                     ← Argparse CLI
 ```
 

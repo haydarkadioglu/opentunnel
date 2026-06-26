@@ -5,14 +5,14 @@ build-backend = "setuptools.backends.legacy:build"
 [project]
 name        = "opentunnel"
 version     = "1.0.0"
-description = "Cloudflare Quick Tunnel yöneticisi – GUI ve CLI"
+description = "Cloudflare Quick Tunnel manager – GUI and CLI"
 readme      = "README.md"
 requires-python = ">=3.9"
 license     = {text = "MIT"}
 keywords    = ["cloudflare", "tunnel", "ngrok", "port-forwarding"]
 
-# Bağımlılık yok – yalnızca standart kütüphane kullanılıyor
-dependencies = []
+# Dependencies
+dependencies = ["pywebview>=5.0"]
 
 [project.scripts]
 opentunnel = "main:main"

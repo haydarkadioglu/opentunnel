@@ -1,16 +1,14 @@
 """
 gui.py
-OpenTunnel — Tkinter GUI with multi-tunnel support.
-Each port runs as an independent Cloudflare Quick Tunnel shown in a list.
+OpenTunnel — pywebview GUI with multi-tunnel support.
+Each port runs as an independent Cloudflare Quick Tunnel managed via an HTML interface.
 """
 
 import sys
-import time
 import threading
 import webbrowser
-import tkinter as tk
-from tkinter import ttk, messagebox
-from typing import Optional, Dict
+from typing import Dict
+import webview
 
 from opentunnel.cloudflared_manager import (
     is_cloudflared_installed,
@@ -20,664 +18,941 @@ from opentunnel.cloudflared_manager import (
 from opentunnel.tunnel import TunnelSession
 
 
-# ── Color palette ─────────────────────────────────────────────────────────────
+# ── HTML Template ─────────────────────────────────────────────────────────────
 
-COLORS = {
-    "bg":         "#0D0F1A",
-    "surface":    "#161929",
-    "surface2":   "#1E2236",
-    "surface3":   "#252840",
-    "accent":     "#F48120",
-    "accent2":    "#FBAD41",
-    "green":      "#2ECC71",
-    "green2":     "#27AE60",
-    "red":        "#E74C3C",
-    "red2":       "#C0392B",
-    "text":       "#E8EAF6",
-    "text_muted": "#7B83A8",
-    "border":     "#2A2E45",
-    "log_bg":     "#0A0C17",
-}
+HTML_TEMPLATE = """<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>OpenTunnel</title>
+    <style>
+        :root {
+            --bg: #0C0D14;
+            --surface: #141722;
+            --surface-card: #1B1F2F;
+            --border: #2D334A;
+            --accent: #F48120;
+            --accent-hover: #FBAD41;
+            --green: #2ECC71;
+            --green-hover: #27AE60;
+            --red: #E74C3C;
+            --red-hover: #C0392B;
+            --text: #C5C9DB;
+            --text-white: #FFFFFF;
+            --text-muted: #6B7293;
+        }
+
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+            user-select: none;
+            scrollbar-width: thin;
+            scrollbar-color: var(--border) transparent;
+        }
+
+        /* Custom Scrollbar */
+        ::-webkit-scrollbar {
+            width: 6px;
+            height: 6px;
+        }
+        ::-webkit-scrollbar-track {
+            background: transparent;
+        }
+        ::-webkit-scrollbar-thumb {
+            background: var(--border);
+            border-radius: 3px;
+        }
+        ::-webkit-scrollbar-thumb:hover {
+            background: var(--text-muted);
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+            background-color: var(--bg);
+            color: var(--text);
+            padding: 20px;
+            display: flex;
+            flex-direction: column;
+            height: 100vh;
+            overflow: hidden;
+        }
+
+        /* Header */
+        header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            margin-bottom: 16px;
+            padding-bottom: 12px;
+            border-bottom: 2px solid var(--accent);
+            flex-shrink: 0;
+        }
+
+        .logo-container {
+            display: flex;
+            align-items: center;
+            gap: 2px;
+        }
+
+        .logo-bold {
+            color: var(--accent);
+            font-size: 24px;
+            font-weight: 800;
+        }
+
+        .logo-light {
+            color: var(--text-white);
+            font-size: 24px;
+            font-weight: 600;
+        }
+
+        .subtitle {
+            font-size: 11px;
+            color: var(--text-muted);
+            margin-left: 8px;
+            align-self: flex-end;
+            margin-bottom: 3px;
+        }
+
+        /* Status card */
+        .status-card {
+            background-color: var(--surface-card);
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            padding: 12px 16px;
+            margin-bottom: 16px;
+            display: flex;
+            flex-direction: column;
+            flex-shrink: 0;
+        }
+
+        .status-row {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            font-size: 13px;
+        }
+
+        .dot {
+            width: 10px;
+            height: 10px;
+            border-radius: 50%;
+            display: inline-block;
+        }
+
+        .dot-grey { background-color: var(--text-muted); }
+        .dot-green { background-color: var(--green); box-shadow: 0 0 8px var(--green); }
+        .dot-amber {
+            background-color: var(--accent);
+            box-shadow: 0 0 8px var(--accent);
+            animation: pulse-dot 1.5s infinite ease-in-out;
+        }
+        .dot-red { background-color: var(--red); box-shadow: 0 0 8px var(--red); }
+
+        @keyframes pulse-dot {
+            0% { transform: scale(0.9); opacity: 0.6; }
+            50% { transform: scale(1.1); opacity: 1; }
+            100% { transform: scale(0.9); opacity: 0.6; }
+        }
+
+        .status-text {
+            font-weight: 500;
+            color: var(--text-white);
+            flex-grow: 1;
+        }
+
+        /* Progress Bar */
+        .progress-container {
+            width: 100%;
+            background-color: var(--bg);
+            border-radius: 4px;
+            height: 6px;
+            margin-top: 10px;
+            overflow: hidden;
+            display: none;
+        }
+
+        .progress-bar {
+            height: 100%;
+            background-color: var(--accent);
+            width: 0%;
+            transition: width 0.1s ease;
+        }
+
+        /* Setup / Add Tunnel Panel */
+        .setup-panel {
+            background-color: var(--surface-card);
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            padding: 16px;
+            margin-bottom: 16px;
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+            flex-shrink: 0;
+        }
+
+        .add-row {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+
+        .panel-label {
+            font-size: 11px;
+            font-weight: 700;
+            color: var(--text-white);
+            letter-spacing: 0.5px;
+            text-transform: uppercase;
+        }
+
+        .port-input-wrapper {
+            background-color: var(--bg);
+            border: 2px solid var(--border);
+            border-radius: 6px;
+            padding: 6px 12px;
+            display: flex;
+            align-items: center;
+            width: 100px;
+        }
+
+        .port-input-wrapper:focus-within {
+            border-color: var(--accent);
+        }
+
+        .port-input-wrapper input {
+            background: transparent;
+            border: none;
+            color: var(--text-white);
+            font-family: monospace;
+            font-size: 16px;
+            width: 100%;
+            outline: none;
+            text-align: center;
+        }
+
+        .chips {
+            display: flex;
+            gap: 6px;
+        }
+
+        .chip {
+            background-color: var(--bg);
+            color: var(--text-muted);
+            font-size: 12px;
+            font-weight: 600;
+            padding: 6px 12px;
+            border-radius: 14px;
+            cursor: pointer;
+            border: 1px solid var(--border);
+            transition: all 0.2s ease;
+        }
+
+        .chip:hover {
+            color: var(--accent);
+            border-color: var(--accent);
+            background-color: rgba(244, 81, 32, 0.05);
+        }
+
+        /* Buttons */
+        .btn {
+            padding: 8px 16px;
+            font-size: 13px;
+            font-weight: 600;
+            border-radius: 6px;
+            border: 1px solid var(--border);
+            cursor: pointer;
+            background-color: var(--surface);
+            color: var(--text-white);
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            transition: all 0.2s ease;
+            outline: none;
+        }
+
+        .btn:hover:not(.btn-disabled) {
+            border-color: var(--text-muted);
+            background-color: var(--border);
+        }
+
+        .btn:active:not(.btn-disabled) {
+            transform: scale(0.98);
+        }
+
+        .btn-accent {
+            background-color: var(--accent);
+            color: #000;
+            border: none;
+        }
+
+        .btn-accent:hover:not(.btn-disabled) {
+            background-color: var(--accent-hover);
+        }
+
+        .btn-green {
+            background-color: var(--green);
+            color: #fff;
+            border: none;
+        }
+
+        .btn-green:hover:not(.btn-disabled) {
+            background-color: var(--green-hover);
+        }
+
+        .btn-red {
+            background-color: var(--red);
+            color: #fff;
+            border: none;
+        }
+
+        .btn-red:hover:not(.btn-disabled) {
+            background-color: var(--red-hover);
+        }
+
+        .btn-sm {
+            padding: 5px 10px;
+            font-size: 11px;
+        }
+
+        .btn-danger-outline {
+            background: transparent;
+            color: var(--red);
+            border-color: rgba(231, 76, 60, 0.3);
+        }
+
+        .btn-danger-outline:hover:not(.btn-disabled) {
+            background-color: rgba(231, 76, 60, 0.1);
+            border-color: var(--red);
+            color: var(--text-white);
+        }
+
+        .btn-disabled {
+            opacity: 0.4;
+            cursor: not-allowed;
+            pointer-events: none;
+        }
+
+        /* Global Control Row */
+        .global-controls {
+            display: flex;
+            gap: 8px;
+            margin-bottom: 12px;
+            flex-shrink: 0;
+        }
+
+        /* Scrollable List Container */
+        .list-container {
+            display: flex;
+            flex-direction: column;
+            flex-grow: 1;
+            overflow-y: auto;
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            background-color: rgba(0,0,0,0.2);
+            padding: 12px;
+        }
+
+        .list-header {
+            font-size: 11px;
+            font-weight: 700;
+            color: var(--text-muted);
+            letter-spacing: 1px;
+            margin-bottom: 10px;
+            text-transform: uppercase;
+        }
+
+        .empty-state {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            flex-grow: 1;
+            color: var(--text-muted);
+            padding: 40px 20px;
+            text-align: center;
+            gap: 8px;
+        }
+
+        .empty-icon {
+            font-size: 32px;
+            opacity: 0.4;
+        }
+
+        /* Tunnel Cards */
+        .tunnel-card {
+            background-color: var(--surface-card);
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            padding: 12px 16px;
+            margin-bottom: 10px;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+            transition: all 0.2s ease;
+        }
+
+        .tunnel-card:hover {
+            box-shadow: 0 4px 12px rgba(0,0,0,0.3);
+            border-color: var(--text-muted);
+        }
+
+        .tunnel-row-1 {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+        }
+
+        .tunnel-port-badge {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .tunnel-port-text {
+            font-family: monospace;
+            font-size: 16px;
+            font-weight: 700;
+            color: var(--accent);
+        }
+
+        .tunnel-url {
+            font-family: monospace;
+            font-size: 13px;
+            color: var(--text-muted);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            max-width: 70%;
+            text-align: right;
+            user-select: text;
+        }
+
+        .tunnel-url.active {
+            color: var(--green);
+            text-decoration: underline;
+            cursor: pointer;
+        }
+
+        .tunnel-url.connecting {
+            color: var(--accent);
+            animation: pulse-text 1.5s infinite;
+        }
+
+        .tunnel-url.error {
+            color: var(--red);
+        }
+
+        @keyframes pulse-text {
+            0% { opacity: 0.6; }
+            50% { opacity: 1; }
+            100% { opacity: 0.6; }
+        }
+
+        .tunnel-row-2 {
+            display: flex;
+            align-items: center;
+            justify-content: flex-end;
+            gap: 8px;
+            border-top: 1px solid rgba(255,255,255,0.05);
+            padding-top: 8px;
+        }
+    </style>
+</head>
+<body>
+    <header>
+        <div class="logo-container">
+            <span class="logo-bold">O</span><span class="logo-light">penTunnel</span>
+            <span class="subtitle">Multi-Tunnel Manager · powered by Cloudflare</span>
+        </div>
+    </header>
+
+    <!-- Cloudflared Status -->
+    <div class="status-card">
+        <div class="status-row">
+            <span id="cf-dot" class="dot dot-grey"></span>
+            <span id="cf-status-text" class="status-text">Checking cloudflared status...</span>
+        </div>
+        <div id="cf-progress-container" class="progress-container">
+            <div id="cf-progress-bar" class="progress-bar"></div>
+        </div>
+    </div>
+
+    <!-- Add Tunnel Card -->
+    <div class="setup-panel">
+        <div class="panel-label">Add Tunnel</div>
+        <div class="add-row">
+            <div class="port-input-wrapper">
+                <input type="text" id="port-input" placeholder="8080" maxlength="5">
+            </div>
+            <div class="chips">
+                <span class="chip" onclick="setPort(80)">80</span>
+                <span class="chip" onclick="setPort(3000)">3000</span>
+                <span class="chip" onclick="setPort(5000)">5000</span>
+                <span class="chip" onclick="setPort(8000)">8000</span>
+                <span class="chip" onclick="setPort(8080)">8080</span>
+            </div>
+            <div style="flex-grow: 1;"></div>
+            <button class="btn btn-accent" id="add-btn" onclick="handleAdd()">+ Add</button>
+        </div>
+    </div>
+
+    <!-- Global Controls -->
+    <div class="global-controls">
+        <button class="btn btn-green btn-sm" onclick="startAll()">▶ Start All</button>
+        <button class="btn btn-danger-outline btn-sm" onclick="stopAll()">■ Stop All</button>
+    </div>
+
+    <!-- Tunnel List -->
+    <div class="list-container">
+        <div class="list-header">Tunnels</div>
+        <div id="tunnel-list">
+            <!-- Tunnels loaded dynamically -->
+        </div>
+    </div>
+
+    <script>
+        // Clipboard utilities
+        function copyToClipboard(text, btnElement) {
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(text).then(() => {
+                    showCopied(btnElement);
+                }).catch(err => {
+                    console.error("Clipboard API failed: ", err);
+                    fallbackCopyTextToClipboard(text, btnElement);
+                });
+            } else {
+                fallbackCopyTextToClipboard(text, btnElement);
+            }
+        }
+
+        function fallbackCopyTextToClipboard(text, btnElement) {
+            const textArea = document.createElement("textarea");
+            textArea.value = text;
+            textArea.style.top = "0";
+            textArea.style.left = "0";
+            textArea.style.position = "fixed";
+            document.body.appendChild(textArea);
+            textArea.focus();
+            textArea.select();
+            try {
+                const successful = document.execCommand('copy');
+                if (successful) showCopied(btnElement);
+            } catch (err) {
+                console.error('Fallback: unable to copy', err);
+            }
+            document.body.removeChild(textArea);
+        }
+
+        function showCopied(btn) {
+            const orig = btn.innerText;
+            btn.innerText = "Copied!";
+            btn.classList.add("btn-disabled");
+            setTimeout(() => {
+                btn.innerText = orig;
+                btn.classList.remove("btn-disabled");
+            }, 1500);
+        }
+
+        // Port Input Helpers
+        function setPort(port) {
+            document.getElementById('port-input').value = port;
+        }
+
+        // UI trigger methods
+        function handleAdd() {
+            const input = document.getElementById('port-input');
+            const portVal = input.value.trim();
+            if (!portVal) {
+                alert("Please enter a port number.");
+                return;
+            }
+            const port = parseInt(portVal, 10);
+            if (isNaN(port) || port < 1 || port > 65535) {
+                alert("Please enter a valid port between 1 and 65535.");
+                return;
+            }
+            window.pywebview.api.add_tunnel(port).then(success => {
+                if (success) {
+                    input.value = "";
+                } else {
+                    alert("Tunnel on port " + port + " is already in the list.");
+                }
+            });
+        }
+
+        function removeTunnel(port) {
+            window.pywebview.api.remove_tunnel(port);
+        }
+
+        function toggleTunnel(port, isRunning, status) {
+            if (isRunning || status === 'connecting') {
+                window.pywebview.api.stop_tunnel(port);
+            } else {
+                window.pywebview.api.start_tunnel(port);
+            }
+        }
+
+        function startAll() {
+            window.pywebview.api.start_all();
+        }
+
+        function stopAll() {
+            window.pywebview.api.stop_all();
+        }
+
+        function openUrl(url) {
+            if (url) {
+                window.pywebview.api.open_url(url);
+            }
+        }
+
+        // Render functions
+        function updateUI(state) {
+            // Update cloudflared card
+            const cf = state.cloudflared;
+            const dot = document.getElementById('cf-dot');
+            const text = document.getElementById('cf-status-text');
+            const progressContainer = document.getElementById('cf-progress-container');
+            const progressBar = document.getElementById('cf-progress-bar');
+
+            dot.className = "dot";
+            if (cf.downloading) {
+                dot.classList.add('dot-amber');
+                text.innerText = "Downloading cloudflared (" + cf.progress.toFixed(1) + "%)...";
+                progressContainer.style.display = 'block';
+                progressBar.style.width = cf.progress + '%';
+            } else if (cf.error) {
+                dot.classList.add('dot-red');
+                text.innerText = "Download Error: " + cf.error;
+                progressContainer.style.display = 'none';
+            } else if (cf.installed) {
+                dot.classList.add('dot-green');
+                text.innerText = "cloudflared ready | " + cf.version;
+                progressContainer.style.display = 'none';
+            } else {
+                dot.classList.add('dot-amber');
+                text.innerText = "cloudflared not found — will auto-download on first tunnel start";
+                progressContainer.style.display = 'none';
+            }
+
+            // Update tunnel list
+            const list = document.getElementById('tunnel-list');
+            const tunnels = state.tunnels;
+
+            if (tunnels.length === 0) {
+                list.innerHTML = `
+                    <div class="empty-state">
+                        <span class="empty-icon">🛜</span>
+                        <div>No tunnels added yet.</div>
+                        <div style="font-size: 12px; font-weight: normal;">Enter a port above and click Add to start.</div>
+                    </div>
+                `;
+                return;
+            }
+
+            let html = "";
+            tunnels.forEach(t => {
+                let dotClass = "dot-grey";
+                let urlClass = "";
+                let urlText = "—";
+                let toggleLabel = "Start";
+                let toggleClass = "btn-green";
+
+                if (t.status === 'connecting') {
+                    dotClass = "dot-amber";
+                    urlClass = "connecting";
+                    urlText = "Connecting...";
+                    toggleLabel = "Stop";
+                    toggleClass = "btn-red";
+                } else if (t.status === 'active') {
+                    dotClass = "dot-green";
+                    urlClass = "active";
+                    urlText = t.url;
+                    toggleLabel = "Stop";
+                    toggleClass = "btn-red";
+                } else if (t.status === 'error') {
+                    dotClass = "dot-red";
+                    urlClass = "error";
+                    urlText = "Error: " + t.error;
+                    toggleLabel = "Start";
+                    toggleClass = "btn-green";
+                }
+
+                const displayUrl = t.url ? t.url.replace("https://", "") : urlText;
+
+                // Build card row by row
+                html += `
+                    <div class="tunnel-card">
+                        <div class="tunnel-row-1">
+                            <div class="tunnel-port-badge">
+                                <span class="dot ${dotClass}"></span>
+                                <span class="tunnel-port-text">:${t.port}</span>
+                            </div>
+                            <div class="tunnel-url ${urlClass}" onclick="openUrl('${t.url}')" title="${t.url || ''}">
+                                ${displayUrl}
+                            </div>
+                        </div>
+                        <div class="tunnel-row-2">
+                            <button class="btn btn-sm ${t.url ? '' : 'btn-disabled'}" onclick="copyToClipboard('${t.url}', this)">Copy</button>
+                            <button class="btn btn-sm ${t.url ? '' : 'btn-disabled'}" onclick="openUrl('${t.url}')">Open</button>
+                            <button class="btn btn-sm ${toggleClass} ${cf.downloading ? 'btn-disabled' : ''}" onclick="toggleTunnel(${t.port}, ${t.is_running}, '${t.status}')">${toggleLabel}</button>
+                            <button class="btn btn-sm btn-danger-outline" onclick="removeTunnel(${t.port})">✕</button>
+                        </div>
+                    </div>
+                `;
+            });
+            list.innerHTML = html;
+        }
+
+        // State polling loop
+        async function pollState() {
+            try {
+                if (window.pywebview && window.pywebview.api) {
+                    const state = await window.pywebview.api.get_state();
+                    updateUI(state);
+                }
+            } catch (err) {
+                console.error("Error polling state:", err);
+            }
+        }
+
+        window.addEventListener('pywebviewready', () => {
+            setInterval(pollState, 300);
+            pollState();
+        });
+    </script>
+</body>
+</html>
+"""
 
 
-# ── Reusable widgets ──────────────────────────────────────────────────────────
+# ── Python API Bridge ─────────────────────────────────────────────────────────
 
-class RoundedButton(tk.Canvas):
-    """Rounded-corner canvas button with hover animation."""
+class Api:
+    """Methods exposed to Javascript side."""
 
-    def __init__(self, parent, text, command=None,
-                 bg=COLORS["accent"], fg="#000",
-                 hover_bg=COLORS["accent2"],
-                 radius=10, font_size=10, **kwargs):
-        super().__init__(
-            parent, highlightthickness=0,
-            background=(
-                parent["background"]
-                if "background" in parent.keys()
-                else COLORS["bg"]
-            ),
-            **kwargs,
-        )
-        self._text     = text
-        self._command  = command
-        self._bg       = bg
-        self._fg       = fg
-        self._hover_bg = hover_bg
-        self._radius   = radius
-        self._disabled = False
-        self._font     = ("Segoe UI", font_size, "bold")
-
-        self._draw(self._bg)
-        self.bind("<Enter>",     self._on_enter)
-        self.bind("<Leave>",     self._on_leave)
-        self.bind("<Button-1>",  self._on_click)
-        self.bind("<Configure>", lambda e: self._redraw())
-
-    def _draw(self, fill: str):
-        self.delete("all")
-        w = max(self.winfo_width(),  60)
-        h = max(self.winfo_height(), 28)
-        r = self._radius
-        self.create_arc(0,     0,     2*r,   2*r,   start=90,  extent=90,  fill=fill, outline=fill)
-        self.create_arc(w-2*r, 0,     w,     2*r,   start=0,   extent=90,  fill=fill, outline=fill)
-        self.create_arc(0,     h-2*r, 2*r,   h,     start=180, extent=90,  fill=fill, outline=fill)
-        self.create_arc(w-2*r, h-2*r, w,     h,     start=270, extent=90,  fill=fill, outline=fill)
-        self.create_rectangle(r, 0,   w-r,   h,     fill=fill, outline=fill)
-        self.create_rectangle(0, r,   w,     h-r,   fill=fill, outline=fill)
-        fg = COLORS["text_muted"] if self._disabled else self._fg
-        self.create_text(w//2, h//2, text=self._text,
-                         fill=fg, font=self._font, anchor="center")
-
-    def _redraw(self):       self._draw(self._bg)
-    def _on_enter(self, _):
-        if not self._disabled: self._draw(self._hover_bg)
-    def _on_leave(self, _):
-        if not self._disabled: self._draw(self._bg)
-    def _on_click(self, _):
-        if self._command and not self._disabled: self._command()
-
-    def set_disabled(self, val: bool):
-        self._disabled = val
-        self._draw(self._bg)
-
-    def set_text_and_color(self, text: str, bg: str, hover_bg: str, fg: str = "#fff"):
-        self._text     = text
-        self._bg       = bg
-        self._hover_bg = hover_bg
-        self._fg       = fg
-        self.set_disabled(False)   # redraws
-
-
-class StatusDot(tk.Canvas):
-    """Small pulsing status dot."""
-
-    IDLE    = COLORS["text_muted"]
-    ACTIVE  = COLORS["green"]
-    BUSY    = COLORS["accent"]
-    ERROR   = COLORS["red"]
-
-    def __init__(self, parent, size=12, **kwargs):
-        super().__init__(
-            parent, width=size, height=size,
-            highlightthickness=0,
-            background=(
-                parent["background"]
-                if "background" in parent.keys()
-                else COLORS["bg"]
-            ),
-            **kwargs,
-        )
-        self._size = size
-        self._color = self.IDLE
-        self._oval = None
-        self._anim_id = None
-        self._draw()
-
-    def _draw(self):
-        self.delete("all")
-        s = self._size
-        self._oval = self.create_oval(2, 2, s-2, s-2, fill=self._color, outline="")
-
-    def set_state(self, color: str, pulsing: bool = False):
-        self._color = color
-        self._draw()
-        if self._anim_id:
-            self.after_cancel(self._anim_id)
-            self._anim_id = None
-        if pulsing:
-            self._anim_id = self.after(700, self._pulse)
-
-    def _pulse(self):
-        try:
-            self.itemconfig(self._oval, fill=self._color)
-        except tk.TclError:
-            return
-        self._anim_id = self.after(700, self._pulse)
-
-
-# ── Tunnel row widget ─────────────────────────────────────────────────────────
-
-class TunnelRow(tk.Frame):
-    """One row in the tunnel list representing a single port tunnel."""
-
-    def __init__(self, parent, port: int,
-                 on_start,    # callback(port)
-                 on_stop,     # callback(port)
-                 on_remove,   # callback(port)
-                 **kwargs):
-        super().__init__(
-            parent,
-            bg=COLORS["surface2"],
-            highlightbackground=COLORS["border"],
-            highlightthickness=1,
-            **kwargs,
-        )
-        self.port       = port
-        self._on_start  = on_start
-        self._on_stop   = on_stop
-        self._on_remove = on_remove
-        self._running   = False
-        self._url: Optional[str] = None
-
-        self._build()
-
-    def _build(self):
-        pad = {"padx": 8, "pady": 6}
-
-        # Status dot
-        self._dot = StatusDot(self, size=12)
-        self._dot.pack(side="left", **pad)
-
-        # Port label
-        tk.Label(
-            self, text=f":{self.port}",
-            font=("Consolas", 12, "bold"),
-            bg=COLORS["surface2"], fg=COLORS["accent"],
-            width=7, anchor="w",
-        ).pack(side="left", padx=(0, 4))
-
-        # URL label (expands)
-        self._url_var = tk.StringVar(value="—")
-        self._url_lbl = tk.Label(
-            self, textvariable=self._url_var,
-            font=("Consolas", 9),
-            bg=COLORS["surface2"], fg=COLORS["text_muted"],
-            anchor="w", cursor="hand2",
-        )
-        self._url_lbl.pack(side="left", fill="x", expand=True, padx=(0, 6))
-        self._url_lbl.bind("<Button-1>", lambda e: self._open_url())
-
-        # Copy button
-        self._copy_btn = RoundedButton(
-            self, text="Copy",
-            command=self._copy_url,
-            bg=COLORS["surface3"], fg=COLORS["text"],
-            hover_bg=COLORS["border"],
-            width=60, height=26, font_size=9,
-        )
-        self._copy_btn.pack(side="left", padx=(0, 4))
-        self._copy_btn.set_disabled(True)
-
-        # Toggle (Start / Stop)
-        self._toggle_btn = RoundedButton(
-            self, text="Start",
-            command=self._on_toggle,
-            bg=COLORS["green"], fg="#fff",
-            hover_bg=COLORS["green2"],
-            width=70, height=26, font_size=9,
-        )
-        self._toggle_btn.pack(side="left", padx=(0, 4))
-
-        # Remove button
-        self._remove_btn = RoundedButton(
-            self, text="✕",
-            command=lambda: self._on_remove(self.port),
-            bg=COLORS["surface3"], fg=COLORS["text_muted"],
-            hover_bg=COLORS["red2"],
-            width=30, height=26, font_size=9,
-        )
-        self._remove_btn.pack(side="left", padx=(0, 6))
-
-    # ── State setters (called by App) ─────────────────────────────────────────
-
-    def set_starting(self):
-        """Tunnel process launched; waiting for URL."""
-        self._running = True
-        self._dot.set_state(StatusDot.BUSY, pulsing=True)
-        self._url_var.set("connecting...")
-        self._url_lbl.configure(fg=COLORS["accent"])
-        self._toggle_btn.set_text_and_color("Stop", COLORS["red"], COLORS["red2"])
-        self._toggle_btn.set_disabled(True)   # disable until URL arrives or error
-        self._remove_btn.set_disabled(True)
-
-    def set_active(self, url: str):
-        """Tunnel is live with a public URL."""
-        self._url = url
-        self._running = True
-        self._dot.set_state(StatusDot.ACTIVE, pulsing=True)
-        short = url.replace("https://", "")
-        self._url_var.set(short)
-        self._url_lbl.configure(fg=COLORS["green"])
-        self._toggle_btn.set_text_and_color("Stop", COLORS["red"], COLORS["red2"])
-        self._toggle_btn.set_disabled(False)
-        self._copy_btn.set_disabled(False)
-        self._remove_btn.set_disabled(True)
-
-    def set_stopped(self):
-        """Tunnel is stopped / idle."""
-        self._url = None
-        self._running = False
-        self._dot.set_state(StatusDot.IDLE, pulsing=False)
-        self._url_var.set("—")
-        self._url_lbl.configure(fg=COLORS["text_muted"])
-        self._toggle_btn.set_text_and_color("Start", COLORS["green"], COLORS["green2"])
-        self._toggle_btn.set_disabled(False)
-        self._copy_btn.set_disabled(True)
-        self._remove_btn.set_disabled(False)
-
-    def set_error(self, msg: str):
-        """Tunnel failed."""
-        self.set_stopped()
-        self._dot.set_state(StatusDot.ERROR, pulsing=False)
-        self._url_var.set(f"Error: {msg[:50]}")
-        self._url_lbl.configure(fg=COLORS["red"])
-
-    # ── Internal actions ──────────────────────────────────────────────────────
-
-    def _on_toggle(self):
-        if self._running:
-            self._on_stop(self.port)
-        else:
-            self._on_start(self.port)
-
-    def _copy_url(self):
-        if self._url:
-            self.clipboard_clear()
-            self.clipboard_append(self._url)
-
-    def _open_url(self):
-        if self._url:
-            webbrowser.open(self._url)
-
-
-# ── Main application window ───────────────────────────────────────────────────
-
-class App(tk.Tk):
     def __init__(self):
-        super().__init__()
-
-        self.title("OpenTunnel — Cloudflare Quick Tunnel")
-        self.configure(bg=COLORS["bg"])
-        self.resizable(True, True)
-        self.minsize(640, 460)
-
-        # port -> TunnelSession
+        self._lock = threading.Lock()
+        self._window = None
         self._sessions: Dict[int, TunnelSession] = {}
-        # port -> TunnelRow widget
-        self._rows:     Dict[int, TunnelRow]     = {}
+        
+        # port -> dict representing tunnel status
+        self._tunnel_states: Dict[int, dict] = {}
+        
+        self._download_state = {
+            "installed": False,
+            "version": "",
+            "downloading": False,
+            "progress": 0.0,
+            "error": ""
+        }
+        self._pending_start_port = None
+        self._update_cloudflared_status()
 
-        self._build_ui()
-        self._check_cloudflared_status()
+    def set_window(self, window):
+        self._window = window
 
-        self.protocol("WM_DELETE_WINDOW", self._on_close)
-        self._center_window(720, 580)
+    def _update_cloudflared_status(self):
+        with self._lock:
+            installed = is_cloudflared_installed()
+            self._download_state["installed"] = installed
+            if installed:
+                self._download_state["version"] = get_version() or "unknown version"
+                self._download_state["error"] = ""
 
-    def _center_window(self, w: int, h: int):
-        sw = self.winfo_screenwidth()
-        sh = self.winfo_screenheight()
-        self.geometry(f"{w}x{h}+{(sw-w)//2}+{(sh-h)//2}")
+    def get_state(self):
+        with self._lock:
+            # Lazy check if it became installed outside
+            if not self._download_state["installed"] and is_cloudflared_installed():
+                self._download_state["installed"] = True
+                self._download_state["version"] = get_version() or "unknown version"
+                self._download_state["error"] = ""
 
-    # ── UI construction ───────────────────────────────────────────────────────
+            tunnels_list = []
+            for port, state in self._tunnel_states.items():
+                tunnels_list.append({
+                    "port": state["port"],
+                    "is_running": state["is_running"],
+                    "url": state["url"],
+                    "error": state["error"],
+                    "status": state["status"]
+                })
+            
+            # Sort by port number
+            tunnels_list.sort(key=lambda t: t["port"])
 
-    def _build_ui(self):
-        # Header
-        header = tk.Frame(self, bg=COLORS["surface"], pady=12)
-        header.pack(fill="x")
-        hf = tk.Frame(header, bg=COLORS["surface"])
-        hf.pack()
-        tk.Label(hf, text="O", font=("Segoe UI", 20, "bold"),
-                 bg=COLORS["surface"], fg=COLORS["accent"]).pack(side="left")
-        tk.Label(hf, text="penTunnel",
-                 font=("Segoe UI", 16, "bold"),
-                 bg=COLORS["surface"], fg=COLORS["text"]).pack(side="left")
-        tk.Label(hf, text="  Multi-Tunnel  ·  powered by Cloudflare",
-                 font=("Segoe UI", 9),
-                 bg=COLORS["surface"], fg=COLORS["text_muted"]).pack(side="left", pady=(4,0))
+            return {
+                "cloudflared": {
+                    "installed": self._download_state["installed"],
+                    "version": self._download_state["version"],
+                    "downloading": self._download_state["downloading"],
+                    "progress": self._download_state["progress"],
+                    "error": self._download_state["error"]
+                },
+                "tunnels": tunnels_list
+            }
 
-        # Accent divider
-        tk.Frame(self, bg=COLORS["accent"], height=2).pack(fill="x")
-
-        content = tk.Frame(self, bg=COLORS["bg"])
-        content.pack(fill="both", expand=True, padx=20, pady=16)
-
-        # ── cloudflared status card ───────────────────────────────────────────
-        cf_card = tk.Frame(content, bg=COLORS["surface"],
-                           highlightbackground=COLORS["border"],
-                           highlightthickness=1)
-        cf_card.pack(fill="x", pady=(0, 12))
-
-        cf_inner = tk.Frame(cf_card, bg=COLORS["surface"])
-        cf_inner.pack(fill="x", padx=14, pady=10)
-
-        self._cf_dot = StatusDot(cf_inner, size=12)
-        self._cf_dot.pack(side="left", padx=(0, 8))
-
-        self._cf_label = tk.Label(
-            cf_inner, text="Checking cloudflared...",
-            font=("Segoe UI", 9),
-            bg=COLORS["surface"], fg=COLORS["text_muted"],
-        )
-        self._cf_label.pack(side="left", fill="x", expand=True)
-
-        self._dl_progress = ttk.Progressbar(
-            cf_card, mode="determinate",
-            style="Accent.Horizontal.TProgressbar",
-        )
-        style = ttk.Style(self)
-        style.theme_use("clam")
-        style.configure("Accent.Horizontal.TProgressbar",
-                        troughcolor=COLORS["surface2"],
-                        background=COLORS["accent"],
-                        bordercolor=COLORS["surface2"],
-                        lightcolor=COLORS["accent"],
-                        darkcolor=COLORS["accent"])
-
-        # ── Add tunnel row ────────────────────────────────────────────────────
-        add_card = tk.Frame(content, bg=COLORS["surface"],
-                            highlightbackground=COLORS["border"],
-                            highlightthickness=1)
-        add_card.pack(fill="x", pady=(0, 12))
-
-        add_inner = tk.Frame(add_card, bg=COLORS["surface"])
-        add_inner.pack(fill="x", padx=14, pady=10)
-
-        tk.Label(add_inner, text="Add tunnel on port:",
-                 font=("Segoe UI", 9, "bold"),
-                 bg=COLORS["surface"], fg=COLORS["text"]).pack(side="left", padx=(0, 8))
-
-        self._port_var = tk.StringVar(value="8080")
-        self._port_entry = tk.Entry(
-            add_inner, textvariable=self._port_var,
-            font=("Consolas", 12), width=7,
-            bg=COLORS["surface2"], fg=COLORS["text"],
-            insertbackground=COLORS["accent"],
-            relief="flat", bd=0,
-            highlightbackground=COLORS["border"],
-            highlightthickness=2,
-            highlightcolor=COLORS["accent"],
-        )
-        self._port_entry.pack(side="left", ipady=5, ipadx=4)
-        self._port_entry.bind("<Return>", lambda e: self._add_tunnel())
-
-        # Quick-pick port chips
-        for p in [80, 3000, 5000, 8080, 8000]:
-            lbl = tk.Label(
-                add_inner, text=str(p),
-                font=("Segoe UI", 8),
-                bg=COLORS["surface2"], fg=COLORS["text_muted"],
-                padx=6, pady=3, cursor="hand2",
-            )
-            lbl.pack(side="left", padx=(5, 0))
-            lbl.bind("<Button-1>", lambda e, port=p: self._port_var.set(str(port)))
-            lbl.bind("<Enter>",    lambda e, w=lbl: w.configure(fg=COLORS["accent"]))
-            lbl.bind("<Leave>",    lambda e, w=lbl: w.configure(fg=COLORS["text_muted"]))
-
-        self._add_btn = RoundedButton(
-            add_inner, text="+ Add",
-            command=self._add_tunnel,
-            bg=COLORS["accent"], fg="#000",
-            hover_bg=COLORS["accent2"],
-            width=80, height=30, font_size=10,
-        )
-        self._add_btn.pack(side="right")
-
-        # Start All / Stop All
-        ctrl_row = tk.Frame(content, bg=COLORS["bg"])
-        ctrl_row.pack(fill="x", pady=(0, 8))
-
-        RoundedButton(
-            ctrl_row, text="▶  Start All",
-            command=self._start_all,
-            bg=COLORS["green"], fg="#fff", hover_bg=COLORS["green2"],
-            width=110, height=32, font_size=10,
-        ).pack(side="left")
-
-        RoundedButton(
-            ctrl_row, text="■  Stop All",
-            command=self._stop_all,
-            bg=COLORS["red"], fg="#fff", hover_bg=COLORS["red2"],
-            width=110, height=32, font_size=10,
-        ).pack(side="left", padx=(8, 0))
-
-        # ── Tunnel list ───────────────────────────────────────────────────────
-        list_label = tk.Label(content, text="TUNNELS",
-                              font=("Segoe UI", 8, "bold"),
-                              bg=COLORS["bg"], fg=COLORS["text_muted"])
-        list_label.pack(anchor="w", pady=(4, 4))
-
-        list_outer = tk.Frame(content, bg=COLORS["border"], padx=1, pady=1)
-        list_outer.pack(fill="both", expand=True)
-
-        # Scrollable canvas for tunnel rows
-        self._canvas = tk.Canvas(list_outer, bg=COLORS["log_bg"],
-                                  highlightthickness=0)
-        scrollbar = tk.Scrollbar(list_outer, orient="vertical",
-                                 command=self._canvas.yview)
-        self._canvas.configure(yscrollcommand=scrollbar.set)
-
-        scrollbar.pack(side="right", fill="y")
-        self._canvas.pack(side="left", fill="both", expand=True)
-
-        self._list_frame = tk.Frame(self._canvas, bg=COLORS["log_bg"])
-        self._list_window = self._canvas.create_window(
-            (0, 0), window=self._list_frame, anchor="nw"
-        )
-
-        self._list_frame.bind("<Configure>", self._on_list_resize)
-        self._canvas.bind("<Configure>",     self._on_canvas_resize)
-
-        # Empty state label
-        self._empty_label = tk.Label(
-            self._list_frame,
-            text="No tunnels added yet.\nEnter a port above and click  + Add",
-            font=("Segoe UI", 10),
-            bg=COLORS["log_bg"], fg=COLORS["text_muted"],
-            justify="center",
-        )
-        self._empty_label.pack(pady=30)
-
-    def _on_list_resize(self, _):
-        self._canvas.configure(scrollregion=self._canvas.bbox("all"))
-
-    def _on_canvas_resize(self, event):
-        self._canvas.itemconfig(self._list_window, width=event.width)
-
-    # ── cloudflared status ────────────────────────────────────────────────────
-
-    def _check_cloudflared_status(self):
-        if is_cloudflared_installed():
-            ver = get_version()
-            self._set_cf_ok(f"cloudflared ready  |  {ver or ''}")
-        else:
-            self._cf_dot.set_state(StatusDot.BUSY, pulsing=True)
-            self._cf_label.configure(
-                fg=COLORS["accent"],
-                text="cloudflared not found — will auto-download on first tunnel start",
-            )
-
-    def _set_cf_ok(self, msg: str):
-        self._cf_dot.set_state(StatusDot.ACTIVE, pulsing=False)
-        self._cf_label.configure(fg=COLORS["green"], text=msg)
-
-    # ── Add / remove tunnel rows ──────────────────────────────────────────────
-
-    def _add_tunnel(self):
-        port_str = self._port_var.get().strip()
-        try:
-            port = int(port_str)
-            if not (1 <= port <= 65535):
-                raise ValueError
-        except ValueError:
-            messagebox.showerror("Invalid Port",
-                                 "Please enter a valid port between 1 and 65535.")
-            return
-
-        if port in self._rows:
-            messagebox.showinfo("Already Added",
-                                f"Port {port} is already in the list.")
-            return
-
-        # Hide empty label on first tunnel
-        self._empty_label.pack_forget()
-
-        row = TunnelRow(
-            self._list_frame, port=port,
-            on_start  = self._start_tunnel,
-            on_stop   = self._stop_tunnel,
-            on_remove = self._remove_tunnel,
-        )
-        row.pack(fill="x", padx=6, pady=(6, 0))
-        self._rows[port] = row
-
-        # Auto-start after adding
-        self._start_tunnel(port)
-
-    def _remove_tunnel(self, port: int):
-        if port in self._sessions:
-            self._sessions[port].stop()
-            del self._sessions[port]
-        if port in self._rows:
-            self._rows[port].destroy()
-            del self._rows[port]
-        # Restore empty label if no rows left
-        if not self._rows:
-            self._empty_label.pack(pady=30)
-
-    # ── Start / stop individual tunnel ────────────────────────────────────────
-
-    def _start_tunnel(self, port: int):
-        """Ensure cloudflared is available, then start the tunnel for port."""
-        if not is_cloudflared_installed():
-            self._auto_download_then(port)
-            return
-        self._launch(port)
-
-    def _launch(self, port: int):
-        row = self._rows.get(port)
-        if not row:
-            return
-        row.set_starting()
-
-        session = TunnelSession(
-            port     = port,
-            on_url   = lambda u: self.after(0, lambda: self._on_url(port, u)),
-            on_log   = lambda m: None,   # log is per-tunnel; suppressed for brevity
-            on_error = lambda e: self.after(0, lambda: self._on_error(port, e)),
-            on_stop  = lambda:   self.after(0, lambda: self._on_stopped(port)),
-        )
-        self._sessions[port] = session
-        session.start()
-
-    def _stop_tunnel(self, port: int):
-        session = self._sessions.get(port)
-        if session:
-            session.stop()
-            # _on_stopped callback will update the row
-
-    # ── Start All / Stop All ──────────────────────────────────────────────────
-
-    def _start_all(self):
-        for port, row in self._rows.items():
-            if not row._running:
-                self._start_tunnel(port)
-
-    def _stop_all(self):
-        for port in list(self._sessions.keys()):
-            self._stop_tunnel(port)
-
-    # ── Tunnel event callbacks ────────────────────────────────────────────────
-
-    def _on_url(self, port: int, url: str):
-        row = self._rows.get(port)
-        if row:
-            row.set_active(url)
-
-    def _on_error(self, port: int, msg: str):
-        row = self._rows.get(port)
-        if row:
-            row.set_error(msg)
-        self._sessions.pop(port, None)
-
-    def _on_stopped(self, port: int):
-        row = self._rows.get(port)
-        if row:
-            row.set_stopped()
-        self._sessions.pop(port, None)
-
-    # ── Auto-download cloudflared ─────────────────────────────────────────────
-
-    def _auto_download_then(self, port: int):
-        """Download cloudflared in the background, then start the tunnel."""
-        # Disable all Start buttons while downloading
-        for row in self._rows.values():
-            row._toggle_btn.set_disabled(True)
-
-        self._dl_progress["value"] = 0
-        self._dl_progress.pack(fill="x", padx=14, pady=(0, 6))
-        self._cf_label.configure(
-            fg=COLORS["accent"],
-            text="Downloading cloudflared...",
-        )
-        self._cf_dot.set_state(StatusDot.BUSY, pulsing=True)
+    def start_download(self):
+        with self._lock:
+            if self._download_state["downloading"]:
+                return
+            self._download_state["downloading"] = True
+            self._download_state["progress"] = 0.0
+            self._download_state["error"] = ""
 
         def worker():
             try:
-                def on_progress(done, total):
-                    if total > 0:
-                        pct = done / total * 100
-                        self.after(0, lambda: self._dl_progress.configure(value=pct))
+                def progress_callback(done, total):
+                    with self._lock:
+                        if total > 0:
+                            self._download_state["progress"] = (done / total) * 100
 
-                download_cloudflared(progress_callback=on_progress)
-                self.after(0, lambda: self._on_dl_done(port))
-            except Exception as exc:
-                self.after(0, lambda: self._on_dl_error(str(exc)))
+                download_cloudflared(progress_callback=progress_callback)
+                with self._lock:
+                    self._download_state["downloading"] = False
+                    self._download_state["installed"] = True
+                    self._download_state["version"] = get_version() or "unknown version"
+                    pending_port = self._pending_start_port
+                    self._pending_start_port = None
+                
+                if pending_port is not None:
+                    self.start_tunnel(pending_port)
+            except Exception as e:
+                with self._lock:
+                    self._download_state["downloading"] = False
+                    self._download_state["error"] = str(e)
+                    self._pending_start_port = None
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _on_dl_done(self, trigger_port: int):
-        self._dl_progress.pack_forget()
-        ver = get_version()
-        self._set_cf_ok(f"cloudflared installed  |  {ver or ''}")
-        # Re-enable all rows, then start the trigger port
-        for row in self._rows.values():
-            row._toggle_btn.set_disabled(False)
-        self._launch(trigger_port)
+    def add_tunnel(self, port: int) -> bool:
+        port = int(port)
+        with self._lock:
+            if port in self._tunnel_states:
+                return False
+            self._tunnel_states[port] = {
+                "port": port,
+                "is_running": False,
+                "url": "",
+                "error": "",
+                "status": "idle"
+            }
+        # Start immediately after adding
+        self.start_tunnel(port)
+        return True
 
-    def _on_dl_error(self, msg: str):
-        self._dl_progress.pack_forget()
-        self._cf_dot.set_state(StatusDot.ERROR, pulsing=False)
-        self._cf_label.configure(fg=COLORS["red"],
-                                 text=f"Download failed: {msg}")
-        for row in self._rows.values():
-            row._toggle_btn.set_disabled(False)
-        messagebox.showerror("Download Error", msg)
+    def remove_tunnel(self, port: int):
+        port = int(port)
+        self.stop_tunnel(port)
+        with self._lock:
+            self._tunnel_states.pop(port, None)
 
-    # ── Window close ──────────────────────────────────────────────────────────
+    def start_tunnel(self, port: int) -> bool:
+        port = int(port)
+        with self._lock:
+            if not self._download_state["installed"]:
+                self._pending_start_port = port
+                self.start_download()
+                return False
 
-    def _on_close(self):
-        active = [p for p, s in self._sessions.items() if s.is_running]
-        if active:
-            ports = ", ".join(str(p) for p in active)
-            if not messagebox.askyesno(
-                "Quit",
-                f"Active tunnels on port(s): {ports}\nQuit anyway?",
-            ):
-                return
-        for session in self._sessions.values():
+            if port not in self._tunnel_states:
+                self._tunnel_states[port] = {
+                    "port": port,
+                    "is_running": False,
+                    "url": "",
+                    "error": "",
+                    "status": "idle"
+                }
+
+            state = self._tunnel_states[port]
+            if state["status"] in ("connecting", "active"):
+                return True
+
+            state["status"] = "connecting"
+            state["is_running"] = True
+            state["url"] = ""
+            state["error"] = ""
+
+            def on_url(url):
+                with self._lock:
+                    if port in self._tunnel_states:
+                        self._tunnel_states[port]["url"] = url
+                        self._tunnel_states[port]["status"] = "active"
+
+            def on_error(err):
+                with self._lock:
+                    if port in self._tunnel_states:
+                        self._tunnel_states[port]["error"] = err
+                        self._tunnel_states[port]["status"] = "error"
+                        self._tunnel_states[port]["is_running"] = False
+                        self._sessions.pop(port, None)
+
+            def on_stop():
+                with self._lock:
+                    if port in self._tunnel_states:
+                        if self._tunnel_states[port]["status"] != "error":
+                            self._tunnel_states[port]["status"] = "idle"
+                            self._tunnel_states[port]["is_running"] = False
+                        self._sessions.pop(port, None)
+
+            session = TunnelSession(
+                port=port,
+                on_url=on_url,
+                on_error=on_error,
+                on_stop=on_stop
+            )
+            self._sessions[port] = session
+            session.start()
+            return True
+
+    def stop_tunnel(self, port: int):
+        port = int(port)
+        session = None
+        with self._lock:
+            if port in self._sessions:
+                session = self._sessions[port]
+        if session:
             session.stop()
-        self.destroy()
 
+    def start_all(self):
+        ports = []
+        with self._lock:
+            ports = list(self._tunnel_states.keys())
+        for port in ports:
+            self.start_tunnel(port)
+
+    def stop_all(self):
+        ports = []
+        with self._lock:
+            ports = list(self._sessions.keys())
+        for port in ports:
+            self.stop_tunnel(port)
+
+    def open_url(self, url: str):
+        if url:
+            webbrowser.open(url)
+
+
+# ── Run GUI ───────────────────────────────────────────────────────────────────
 
 def run_gui():
-    app = App()
-    app.mainloop()
+    api = Api()
+    window = webview.create_window(
+        title="OpenTunnel — Cloudflare Quick Tunnel",
+        html=HTML_TEMPLATE,
+        js_api=api,
+        width=720,
+        height=580,
+        min_size=(640, 460),
+    )
+    api.set_window(window)
+
+    def on_closed():
+        api.stop_all()
+
+    window.events.closed += on_closed
+    webview.start()

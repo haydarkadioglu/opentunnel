@@ -13,20 +13,20 @@ import sys
 
 
 def main():
-    # Check whether tkinter is available
+    # Check whether pywebview is available
     try:
-        import tkinter  # noqa: F401
-        _has_tkinter = True
+        import webview  # noqa: F401
+        _has_webview = True
     except ImportError:
-        _has_tkinter = False
+        _has_webview = False
 
     args = sys.argv[1:]
 
     # GUI mode: no arguments, or explicit "gui" flag
     if not args or args[0] in ("gui", "--gui"):
-        if not _has_tkinter:
-            print("ERROR: tkinter is not available.")
-            print("Please install Python with tkinter support.")
+        if not _has_webview:
+            print("ERROR: pywebview is not installed.")
+            print("Please install it using: pip install pywebview")
             print("CLI usage: python main.py start <port>")
             sys.exit(1)
         from opentunnel.gui import run_gui
